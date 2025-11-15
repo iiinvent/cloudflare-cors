@@ -8,6 +8,11 @@
 *.so
 *.dylib
 
+# Cloudflare
+wrangler.lock
+wrangler.toml
+.wrangler/
+
 # Test binary, built with `go test -c`
 *.test
 

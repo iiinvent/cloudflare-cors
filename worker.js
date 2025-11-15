@@ -1,64 +1,5 @@
-// Cloudflare Worker wrapper around the TinyGo-compiled WASM module.
-// The WASM module exports a function `Handle(len uint32) uint32` and uses
-// a shared linear memory buffer starting at offset 0.
-
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
-
-let wasmInstance;
-let wasmMemory;
-let initPromise;
-
-async function initWasm() {
-  if (initPromise) return initPromise;
-  initPromise = (async () => {
-    // In a Cloudflare Worker (modules syntax), new URL("proxy.wasm", import.meta.url)
-    // is resolved at build time by Wrangler and bundled as a static asset.
-    const wasmUrl = new URL("./proxy.wasm", import.meta.url);
-
-    let result;
-    if (WebAssembly.instantiateStreaming) {
-      result = await WebAssembly.instantiateStreaming(fetch(wasmUrl), {});
-    } else {
-      const resp = await fetch(wasmUrl);
-      const bytes = await resp.arrayBuffer();
-      result = await WebAssembly.instantiate(bytes, {});
-    }
-
-    wasmInstance = result.instance || result;
-    wasmMemory = wasmInstance.exports.memory;
-  })();
-  return initPromise;
-}
-
-async function handleThroughWasm(request) {
-  await initWasm();
-
-  const url = new URL(request.url);
-  const payload = {
-    method: request.method,
-    path: url.pathname,
-    query: url.search,
-  };
-
-  const inputBytes = encoder.encode(JSON.stringify(payload));
-  const memoryView = new Uint8Array(wasmMemory.buffer);
-
-  if (inputBytes.length > memoryView.length) {
-    throw new Error("Request too large for WASM buffer");
-  }
-
-  memoryView.set(inputBytes, 0);
-
-  const handle = wasmInstance.exports.Handle;
-  const outLen = handle(inputBytes.length);
-
-  const outBytes = memoryView.subarray(0, outLen);
-  const outJSON = decoder.decode(outBytes);
-  const res = JSON.parse(outJSON || "{}");
-
-  return res;
-}
+// Cloudflare Worker implementation of the codetabs CORS proxy,
+// mirroring the behaviour of the Go Router and doProxyRequest.
 
 function corsHeaders(extra = {}) {
   return {
@@ -69,8 +10,28 @@ function corsHeaders(extra = {}) {
   };
 }
 
+function removeProtocolFromURL(url) {
+  if (url.startsWith("https://")) return url.slice(8);
+  if (url.startsWith("https:/")) return url.slice(7);
+  if (url.startsWith("http://")) return url.slice(7);
+  if (url.startsWith("http:/")) return url.slice(6);
+  return url;
+}
+
+function badRequestResponse() {
+  const validFormat =
+    "Bad request, valid format is 'api.codetabs.com/v1/{service}?{param}=value' .Please read our docs at https://codetabs.com";
+  return new Response(
+    JSON.stringify({ Error: validFormat }),
+    {
+      status: 400,
+      headers: corsHeaders({ "Content-Type": "application/json" }),
+    },
+  );
+}
+
 export default {
-  async fetch(request) {
+  async fetch(request, env, ctx) {
     if (request.method === "OPTIONS") {
       return new Response(null, {
         status: 204,
@@ -78,32 +39,58 @@ export default {
       });
     }
 
-    let wasmResult;
-    try {
-      wasmResult = await handleThroughWasm(request);
-    } catch (e) {
-      return new Response(JSON.stringify({ Error: "Internal error" }), {
-        status: 500,
+    const url = new URL(request.url);
+    const path = url.pathname.toLowerCase();
+
+    // Root info endpoint
+    if (path === "/" || path === "") {
+      return new Response(
+        JSON.stringify({
+          service: "codetabs-cors",
+          docs: "https://codetabs.com",
+        }),
+        {
+          status: 200,
+          headers: corsHeaders({ "Content-Type": "application/json" }),
+        },
+      );
+    }
+
+    // Global health endpoint
+    if (path === "/health") {
+      return new Response(JSON.stringify({ status: "ok" }), {
+        status: 200,
         headers: corsHeaders({ "Content-Type": "application/json" }),
       });
     }
 
-    if (!wasmResult || !wasmResult.ok) {
-      const status = wasmResult && wasmResult.status ? wasmResult.status : 400;
-      const msg = wasmResult && wasmResult.error ? wasmResult.error : "Bad request";
-      return new Response(JSON.stringify({ Error: msg }), {
-        status,
+    const parts = path.split("/").slice(1); // drop leading ""
+    if (parts.length > 0 && parts[parts.length - 1] === "") {
+      parts.pop();
+    }
+
+    if (parts.length < 2 || parts[0] !== "v1") {
+      return badRequestResponse();
+    }
+
+    if (request.method !== "GET") {
+      return badRequestResponse();
+    }
+
+    // /v1/health service
+    if (parts[1] === "health") {
+      return new Response(JSON.stringify({ status: "ok" }), {
+        status: 200,
         headers: corsHeaders({ "Content-Type": "application/json" }),
       });
     }
 
-    const target = wasmResult.target;
-    if (!target) {
-      return new Response(JSON.stringify({ Error: "No target URL" }), {
-        status: 400,
-        headers: corsHeaders({ "Content-Type": "application/json" }),
-      });
+    const quest = url.searchParams.get("quest") || "";
+    if (!quest || parts.length !== 2 || parts[1] !== "proxy") {
+      return badRequestResponse();
     }
+
+    const target = "http://" + removeProtocolFromURL(quest);
 
     let upstream;
     try {
@@ -118,9 +105,31 @@ export default {
 
     const contentType = upstream.headers.get("Content-Type") || "";
 
+    // Mirror original behaviour: JSON/XML detection, else pass-through with text/plain for text/*.
+    if (contentType.includes("application/json")) {
+      const data = await upstream.json().catch(() => null);
+      if (data !== null) {
+        return new Response(JSON.stringify(data), {
+          status: 200,
+          headers: corsHeaders({ "Content-Type": "application/json" }),
+        });
+      }
+    }
+
+    if (contentType.includes("application/xml")) {
+      const body = await upstream.text();
+      return new Response(body, {
+        status: 200,
+        headers: corsHeaders({ "Content-Type": "application/xml" }),
+      });
+    }
+
     const headers = corsHeaders();
     if (contentType) {
       headers["Content-Type"] = contentType;
+      if (contentType.startsWith("text/")) {
+        headers["Content-Type"] = "text/plain";
+      }
     }
 
     return new Response(upstream.body, {
