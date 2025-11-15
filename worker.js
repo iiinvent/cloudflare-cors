@@ -12,10 +12,20 @@ let initPromise;
 async function initWasm() {
   if (initPromise) return initPromise;
   initPromise = (async () => {
-    const resp = await fetch("/proxy.wasm");
-    const bytes = await resp.arrayBuffer();
-    const result = await WebAssembly.instantiate(bytes, {});
-    wasmInstance = result.instance;
+    // In a Cloudflare Worker (modules syntax), new URL("proxy.wasm", import.meta.url)
+    // is resolved at build time by Wrangler and bundled as a static asset.
+    const wasmUrl = new URL("./proxy.wasm", import.meta.url);
+
+    let result;
+    if (WebAssembly.instantiateStreaming) {
+      result = await WebAssembly.instantiateStreaming(fetch(wasmUrl), {});
+    } else {
+      const resp = await fetch(wasmUrl);
+      const bytes = await resp.arrayBuffer();
+      result = await WebAssembly.instantiate(bytes, {});
+    }
+
+    wasmInstance = result.instance || result;
     wasmMemory = wasmInstance.exports.memory;
   })();
   return initPromise;
