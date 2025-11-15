@@ -138,6 +138,176 @@ export default {
       });
     }
 
+    // /v1/{social}.com/... -> proxy to https://www.{social}.com/<rest-of-path> with same querystring
+    if (["facebook.com", "instagram.com", "threads.com", "tiktok.com"].includes(parts[1])) {
+      const domain = parts[1];
+      const restPath = parts.slice(2).join("/");
+      const base = `https://www.${domain}`;
+      const targetUrl = restPath ? `${base}/${restPath}` : `${base}/`;
+
+      const socialUrl = new URL(targetUrl);
+      const searchParams = url.searchParams;
+      for (const [key, value] of searchParams.entries()) {
+        socialUrl.searchParams.append(key, value);
+      }
+
+      let upstream;
+      try {
+        upstream = await fetch(socialUrl.toString(), { method: "GET" });
+      } catch (e) {
+        const msg = `${socialUrl.toString()} is not a valid resource`;
+        return new Response(JSON.stringify({ Error: msg }), {
+          status: 400,
+          headers: corsHeaders({ "Content-Type": "application/json" }),
+        });
+      }
+
+      const contentType = upstream.headers.get("Content-Type") || "";
+
+      if (contentType.includes("application/json")) {
+        const data = await upstream.json().catch(() => null);
+        if (data !== null) {
+          return new Response(JSON.stringify(data), {
+            status: 200,
+            headers: corsHeaders({ "Content-Type": "application/json" }),
+          });
+        }
+      }
+
+      if (contentType.includes("application/xml")) {
+        const body = await upstream.text();
+        return new Response(body, {
+          status: 200,
+          headers: corsHeaders({ "Content-Type": "application/xml" }),
+        });
+      }
+
+      const headers = corsHeaders();
+      if (contentType) {
+        headers["Content-Type"] = contentType;
+        if (contentType.startsWith("text/")) {
+          headers["Content-Type"] = "text/plain";
+        }
+      }
+
+      return new Response(upstream.body, {
+        status: upstream.status,
+        headers,
+      });
+    }
+
+    // /v1/{domain}/... -> generic naked-domain proxy to http://{domain}/<rest-of-path> with same querystring
+    // Example: /v1/example.com/?q=123 -> http://example.com/?q=123
+    if (parts[1].includes(".") && parts[1] !== "pinterest.com" && parts[1] !== "google.com") {
+      const domain = parts[1];
+      const restPath = parts.slice(2).join("/");
+      const base = `http://${domain}`;
+      const targetUrl = restPath ? `${base}/${restPath}` : base;
+
+      const genericUrl = new URL(targetUrl);
+      const searchParams = url.searchParams;
+      for (const [key, value] of searchParams.entries()) {
+        genericUrl.searchParams.append(key, value);
+      }
+
+      let upstream;
+      try {
+        upstream = await fetch(genericUrl.toString(), { method: "GET" });
+      } catch (e) {
+        const msg = `${genericUrl.toString()} is not a valid resource`;
+        return new Response(JSON.stringify({ Error: msg }), {
+          status: 400,
+          headers: corsHeaders({ "Content-Type": "application/json" }),
+        });
+      }
+
+      const contentType = upstream.headers.get("Content-Type") || "";
+
+      if (contentType.includes("application/json")) {
+        const data = await upstream.json().catch(() => null);
+        if (data !== null) {
+          return new Response(JSON.stringify(data), {
+            status: 200,
+            headers: corsHeaders({ "Content-Type": "application/json" }),
+          });
+        }
+      }
+
+      if (contentType.includes("application/xml")) {
+        const body = await upstream.text();
+        return new Response(body, {
+          status: 200,
+          headers: corsHeaders({ "Content-Type": "application/xml" }),
+        });
+      }
+
+      const headers = corsHeaders();
+      if (contentType) {
+        headers["Content-Type"] = contentType;
+        if (contentType.startsWith("text/")) {
+          headers["Content-Type"] = "text/plain";
+        }
+      }
+
+      return new Response(upstream.body, {
+        status: upstream.status,
+        headers,
+      });
+    }
+
+    // /v1/pinterest.com/search/pins/ -> proxy to https://www.pinterest.com/search/pins with same querystring
+    if (parts[1] === "pinterest.com" && parts[2] === "search" && parts[3] === "pins") {
+      const searchParams = url.searchParams;
+      const pinUrl = new URL("https://www.pinterest.com/search/pins");
+      for (const [key, value] of searchParams.entries()) {
+        pinUrl.searchParams.append(key, value);
+      }
+
+      let upstream;
+      try {
+        upstream = await fetch(pinUrl.toString(), { method: "GET" });
+      } catch (e) {
+        const msg = `${pinUrl.toString()} is not a valid resource`;
+        return new Response(JSON.stringify({ Error: msg }), {
+          status: 400,
+          headers: corsHeaders({ "Content-Type": "application/json" }),
+        });
+      }
+
+      const contentType = upstream.headers.get("Content-Type") || "";
+
+      if (contentType.includes("application/json")) {
+        const data = await upstream.json().catch(() => null);
+        if (data !== null) {
+          return new Response(JSON.stringify(data), {
+            status: 200,
+            headers: corsHeaders({ "Content-Type": "application/json" }),
+          });
+        }
+      }
+
+      if (contentType.includes("application/xml")) {
+        const body = await upstream.text();
+        return new Response(body, {
+          status: 200,
+          headers: corsHeaders({ "Content-Type": "application/xml" }),
+        });
+      }
+
+      const headers = corsHeaders();
+      if (contentType) {
+        headers["Content-Type"] = contentType;
+        if (contentType.startsWith("text/")) {
+          headers["Content-Type"] = "text/plain";
+        }
+      }
+
+      return new Response(upstream.body, {
+        status: upstream.status,
+        headers,
+      });
+    }
+
     // /v1/youtube.com/results -> proxy to https://www.youtube.com/results with same querystring
     if (parts[1] === "youtube.com" && parts[2] === "results") {
       const searchParams = url.searchParams;
