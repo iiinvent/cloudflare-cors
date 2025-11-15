@@ -30,6 +30,24 @@ function badRequestResponse() {
   );
 }
 
+function debugResponse(route, target, searchParams) {
+  const query = {};
+  for (const [k, v] of searchParams.entries()) {
+    query[k] = v;
+  }
+  return new Response(
+    JSON.stringify({
+      route,
+      target,
+      query,
+    }),
+    {
+      status: 200,
+      headers: corsHeaders({ "Content-Type": "application/json" }),
+    },
+  );
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method === "OPTIONS") {
@@ -41,6 +59,7 @@ export default {
 
     const url = new URL(request.url);
     const path = url.pathname.toLowerCase();
+    const debugMode = url.searchParams.get("debug") === "1";
 
     // Root info endpoint
     if (path === "/" || path === "") {
@@ -91,6 +110,10 @@ export default {
       const googleUrl = new URL("https://www.google.com/search");
       for (const [key, value] of searchParams.entries()) {
         googleUrl.searchParams.append(key, value);
+      }
+
+      if (debugMode) {
+        return debugResponse("google.com/search", googleUrl.toString(), searchParams);
       }
 
       let upstream;
@@ -151,6 +174,10 @@ export default {
         socialUrl.searchParams.append(key, value);
       }
 
+      if (debugMode) {
+        return debugResponse(`${domain}${restPath ? '/' + restPath : ''}`, socialUrl.toString(), searchParams);
+      }
+
       let upstream;
       try {
         upstream = await fetch(socialUrl.toString(), { method: "GET" });
@@ -198,7 +225,8 @@ export default {
 
     // /v1/{domain}/... -> generic naked-domain proxy to http://{domain}/<rest-of-path> with same querystring
     // Example: /v1/example.com/?q=123 -> http://example.com/?q=123
-    if (parts[1].includes(".") && parts[1] !== "pinterest.com" && parts[1] !== "google.com") {
+    // More specific handlers (google.com, pinterest.com, etc.) are checked earlier and will match first.
+    if (parts[1].includes(".")) {
       const domain = parts[1];
       const restPath = parts.slice(2).join("/");
       const base = `http://${domain}`;
@@ -208,6 +236,10 @@ export default {
       const searchParams = url.searchParams;
       for (const [key, value] of searchParams.entries()) {
         genericUrl.searchParams.append(key, value);
+      }
+
+      if (debugMode) {
+        return debugResponse(domain + (restPath ? '/' + restPath : ''), genericUrl.toString(), searchParams);
       }
 
       let upstream;
@@ -261,6 +293,10 @@ export default {
       const pinUrl = new URL("https://www.pinterest.com/search/pins");
       for (const [key, value] of searchParams.entries()) {
         pinUrl.searchParams.append(key, value);
+      }
+
+      if (debugMode) {
+        return debugResponse("pinterest.com/search/pins", pinUrl.toString(), searchParams);
       }
 
       let upstream;
@@ -367,6 +403,10 @@ export default {
     }
 
     const target = "http://" + removeProtocolFromURL(quest);
+
+    if (debugMode) {
+      return debugResponse("proxy", target, url.searchParams);
+    }
 
     let upstream;
     try {
