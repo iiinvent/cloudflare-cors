@@ -85,6 +85,59 @@ export default {
       });
     }
 
+    // /v1/google.com/search/ -> proxy to https://www.google.com/search with same querystring
+    if (parts[1] === "google.com" && (parts[2] === "search" || parts[2] === "search" && parts.length >= 3)) {
+      const searchParams = url.searchParams;
+      const googleUrl = new URL("https://www.google.com/search");
+      for (const [key, value] of searchParams.entries()) {
+        googleUrl.searchParams.append(key, value);
+      }
+
+      let upstream;
+      try {
+        upstream = await fetch(googleUrl.toString(), { method: "GET" });
+      } catch (e) {
+        const msg = `${googleUrl.toString()} is not a valid resource`;
+        return new Response(JSON.stringify({ Error: msg }), {
+          status: 400,
+          headers: corsHeaders({ "Content-Type": "application/json" }),
+        });
+      }
+
+      const contentType = upstream.headers.get("Content-Type") || "";
+
+      if (contentType.includes("application/json")) {
+        const data = await upstream.json().catch(() => null);
+        if (data !== null) {
+          return new Response(JSON.stringify(data), {
+            status: 200,
+            headers: corsHeaders({ "Content-Type": "application/json" }),
+          });
+        }
+      }
+
+      if (contentType.includes("application/xml")) {
+        const body = await upstream.text();
+        return new Response(body, {
+          status: 200,
+          headers: corsHeaders({ "Content-Type": "application/xml" }),
+        });
+      }
+
+      const headers = corsHeaders();
+      if (contentType) {
+        headers["Content-Type"] = contentType;
+        if (contentType.startsWith("text/")) {
+          headers["Content-Type"] = "text/plain";
+        }
+      }
+
+      return new Response(upstream.body, {
+        status: upstream.status,
+        headers,
+      });
+    }
+
     const quest = url.searchParams.get("quest") || "";
     if (!quest || parts.length !== 2 || parts[1] !== "proxy") {
       return badRequestResponse();
